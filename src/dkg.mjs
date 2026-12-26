@@ -80,7 +80,7 @@ export function resolveShareRound(n, t, pedersenCommitments, feldmanCommitments,
     verifyPedersenShare(pedersenCommitments[dealer - 1], recipient, message.s, message.r) &&
     eq(mul(G, message.s), evalCommitments(feldmanCommitments[dealer - 1], recipient));
 
-  // Complete all private delivery and complaint collection before any opening.
+  // Complete private delivery before complaint collection or any opening.
   for (let dealer = 1; dealer <= n; dealer++) {
     for (let recipient = 1; recipient <= n; recipient++) {
       const expected = shares[dealer - 1][recipient - 1];
@@ -91,6 +91,12 @@ export function resolveShareRound(n, t, pedersenCommitments, feldmanCommitments,
         ? Object.freeze({ ...candidate })
         : candidate;
       delivered[dealer - 1][recipient - 1] = received;
+    }
+  }
+
+  for (let dealer = 1; dealer <= n; dealer++) {
+    for (let recipient = 1; recipient <= n; recipient++) {
+      const received = delivered[dealer - 1][recipient - 1];
       const failed = !valid(dealer, recipient, received);
       const reported = transport.complain?.(dealer, recipient, received) ?? false;
       if (failed || reported) {

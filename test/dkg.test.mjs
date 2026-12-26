@@ -117,6 +117,30 @@ test("a false complaint is recorded without excluding the dealer", () => {
   assert.deepEqual(transcript.complaints, [{ dealer: 2, recipient: 1, resolution: "false-complaint" }]);
 });
 
+test("all shares are delivered before complaints and responses", () => {
+  const calls = [];
+  runDKG(3, 2, {
+    transport: {
+      deliverShare: (message) => {
+        calls.push("deliver");
+        return message;
+      },
+      complain: (dealer, recipient) => {
+        calls.push("complain");
+        return dealer === 2 && recipient === 1;
+      },
+      respond: (_dealer, _recipient, expected) => {
+        calls.push("respond");
+        return expected;
+      },
+    },
+  });
+
+  assert.deepEqual(calls.slice(0, 9), Array(9).fill("deliver"));
+  assert.deepEqual(calls.slice(9, 18), Array(9).fill("complain"));
+  assert.deepEqual(calls.slice(18), ["respond"]);
+});
+
 test("rejects thresholds where 2 * (t - 1) >= n", () => {
   assert.throws(() => runDKG(4, 3), /threshold/);
   assert.throws(() => runDKG(5, 4), /threshold/);
