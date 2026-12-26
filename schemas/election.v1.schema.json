@@ -63,6 +63,38 @@
             "minItems": 1
           },
           "minItems": 1
+        },
+        "pedersenCommitments": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/point" },
+            "minItems": 1
+          },
+          "minItems": 1
+        },
+        "complaints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["dealer", "recipient", "resolution"],
+            "properties": {
+              "dealer": { "type": "integer", "minimum": 1 },
+              "recipient": { "type": "integer", "minimum": 1 },
+              "resolution": { "enum": ["corrected", "false-complaint", "unresolved", "invalid-response", "threshold", "disqualified"] }
+            },
+            "additionalProperties": false
+          }
+        },
+        "qualified": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1 },
+          "uniqueItems": true
+        },
+        "disqualified": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1 },
+          "uniqueItems": true
         }
       },
       "additionalProperties": false

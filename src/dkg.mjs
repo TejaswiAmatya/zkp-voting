@@ -59,6 +59,94 @@ export function verifyPedersenShare(commitments, recipientId, s, r) {
   return eq(left, right);
 }
 
+/**
+ * @typedef {{ dealer: number, recipient: number, s: bigint, r: bigint }} DKGShareMessage
+ * @typedef {{
+ *   deliverShare?: (message: DKGShareMessage) => DKGShareMessage,
+ *   complain?: (dealer: number, recipient: number, received: DKGShareMessage) => boolean,
+ *   respond?: (dealer: number, recipient: number, expected: DKGShareMessage) => DKGShareMessage | null,
+ * }} DKGTransport
+ */
+
+/** Resolve complaints against commitments fixed before any shares are delivered. */
+export function resolveShareRound(n, t, pedersenCommitments, feldmanCommitments, shares, transport = {}) {
+  const delivered = Array.from({ length: n }, () => Array(n));
+  const complaints = [];
+  const pending = Array.from({ length: n }, () => []);
+
+  const valid = (dealer, recipient, message) =>
+    message !== null && typeof message === "object" &&
+    message.dealer === dealer && message.recipient === recipient &&
+    verifyPedersenShare(pedersenCommitments[dealer - 1], recipient, message.s, message.r) &&
+    eq(mul(G, message.s), evalCommitments(feldmanCommitments[dealer - 1], recipient));
+
+  // Complete all private delivery and complaint collection before any opening.
+  for (let dealer = 1; dealer <= n; dealer++) {
+    for (let recipient = 1; recipient <= n; recipient++) {
+      const expected = shares[dealer - 1][recipient - 1];
+      const candidate = transport.deliverShare
+        ? transport.deliverShare({ ...expected })
+        : { ...expected };
+      const received = candidate !== null && typeof candidate === "object"
+        ? Object.freeze({ ...candidate })
+        : candidate;
+      delivered[dealer - 1][recipient - 1] = received;
+      const failed = !valid(dealer, recipient, received);
+      const reported = transport.complain?.(dealer, recipient, received) ?? false;
+      if (failed || reported) {
+        // Each pair is visited once; the set guards against duplicate reports.
+        if (!pending[dealer - 1].some((c) => c.recipient === recipient)) {
+          pending[dealer - 1].push({ dealer, recipient, failed });
+        }
+      }
+    }
+  }
+
+  const disqualified = [];
+  for (let dealer = 1; dealer <= n; dealer++) {
+    let excluded = false;
+    const reports = pending[dealer - 1];
+    for (let index = 0; index < reports.length; index++) {
+      const { recipient, failed } = reports[index];
+      let resolution;
+      if (excluded) {
+        resolution = "disqualified";
+      } else if (index + 1 >= t) {
+        // The tth distinct opening would reveal a degree-(t-1) polynomial.
+        resolution = "threshold";
+        excluded = true;
+      } else {
+        const expected = shares[dealer - 1][recipient - 1];
+        const response = transport.respond?.(dealer, recipient, { ...expected }) ??
+          (transport.respond ? null : { ...expected });
+        if (valid(dealer, recipient, response)) {
+          delivered[dealer - 1][recipient - 1] = response;
+          resolution = failed ? "corrected" : "false-complaint";
+        } else {
+          resolution = response === null ? "unresolved" : "invalid-response";
+          excluded = true;
+        }
+      }
+      complaints.push({ dealer, recipient, resolution });
+    }
+    if (excluded) disqualified.push(dealer);
+  }
+
+  const excluded = new Set(disqualified);
+  const qualified = Array.from({ length: n }, (_, i) => i + 1).filter((id) => !excluded.has(id));
+  return { delivered, complaints, qualified, disqualified };
+}
+
+function evalCommitments(commitments, recipient) {
+  let result = IDENTITY;
+  let power = 1n;
+  for (const point of commitments) {
+    result = add(result, mul(point, power));
+    power = mod(power * BigInt(recipient), L);
+  }
+  return result;
+}
+
 /** Schnorr proof that the dealer knows the scalar behind publicPoint. */
 export function proveDealerKey(secret, publicPoint, context) {
   if (typeof secret !== "bigint" || secret <= 0n || secret >= L) {

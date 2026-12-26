@@ -1,34 +1,46 @@
-// Threshold ElGamal trustees: Feldman-VSS distributed key generation,
+// Threshold ElGamal trustees: Pedersen distributed key generation,
 // partial decryption with Chaum–Pedersen proofs, and Lagrange combination.
 import {
-  G, L, IDENTITY, add, sub, mul, eq, mod, modInv, randomScalar, challenge, ptToJson, ptFromJson,
+  G, L, IDENTITY, add, sub, mul, eq, mod, modInv, randomScalar, challenge, pedersenGenerator, ptToJson, ptFromJson,
 } from './crypto.mjs';
+import { resolveShareRound } from './dkg.mjs';
 
 /**
- * Runs a Feldman DKG among n trustees with threshold t (all in-process here;
- * in production each step is a message between independent parties).
+ * Runs an in-process Pedersen DKG among n trustees with threshold t.
+ * @param {{ transport?: import('./dkg.mjs').DKGTransport }} [options]
  * Returns the private trustee objects and the public transcript.
  */
-export function runDKG(n, t) {
-  if (t < 1 || t > n) throw new Error('bad threshold');
-  // Each trustee i picks a random polynomial f_i of degree t-1.
+export function runDKG(n, t, options = {}) {
+  if (!Number.isSafeInteger(n) || !Number.isSafeInteger(t) ||
+      t < 1 || t > n || 2 * (t - 1) >= n) throw new Error('bad threshold');
+  // Each dealer commits to secret and blinding polynomials before delivery.
   const polys = Array.from({ length: n }, () => Array.from({ length: t }, () => randomScalar()));
-  // Public Feldman commitments A_ik = a_ik · G.
-  const commitments = polys.map((coeffs) => coeffs.map((a) => mul(G, a)));
+  const blinds = Array.from({ length: n }, () => Array.from({ length: t }, () => randomScalar()));
+  const H = pedersenGenerator();
+  const commitments = freezeCommitments(polys.map((coeffs) => coeffs.map((a) => mul(G, a))));
+  const pedersenCommitments = freezeCommitments(polys.map((coeffs, i) =>
+    coeffs.map((a, k) => add(mul(G, a), mul(H, blinds[i][k])))));
+  const shares = polys.map((coeffs, i) => Array.from({ length: n }, (_, j) =>
+    Object.freeze({
+      dealer: i + 1,
+      recipient: j + 1,
+      s: evalPoly(coeffs, BigInt(j + 1)),
+      r: evalPoly(blinds[i], BigInt(j + 1)),
+    })));
+  const { delivered, complaints, qualified, disqualified } = resolveShareRound(
+    n, t, pedersenCommitments, commitments, shares, options.transport,
+  );
+  if (qualified.length < t) throw new Error('fewer than t qualified trustees');
 
-  const trustees = [];
-  for (let j = 1; j <= n; j++) {
+  const trustees = qualified.map((j) => {
     let share = 0n;
-    for (let i = 0; i < n; i++) {
-      const sij = evalPoly(polys[i], BigInt(j));
-      // Recipient checks the dealt share against the public commitments.
-      if (!eq(mul(G, sij), feldmanEval(commitments[i], BigInt(j)))) throw new Error(`bad share ${i}->${j}`);
-      share = mod(share + sij, L);
+    for (const dealer of qualified) {
+      share = mod(share + delivered[dealer - 1][j - 1].s, L);
     }
-    trustees.push({ id: j, share });
-  }
+    return { id: j, share };
+  });
 
-  const publicKey = commitments.reduce((acc, c) => add(acc, c[0]), IDENTITY);
+  const publicKey = qualified.reduce((acc, dealer) => add(acc, commitments[dealer - 1][0]), IDENTITY);
   return {
     trustees,
     transcript: {
@@ -36,8 +48,16 @@ export function runDKG(n, t) {
       t,
       publicKey: ptToJson(publicKey),
       commitments: commitments.map((c) => c.map(ptToJson)),
+      pedersenCommitments: pedersenCommitments.map((c) => c.map(ptToJson)),
+      complaints,
+      qualified,
+      disqualified,
     },
   };
+}
+
+function freezeCommitments(rows) {
+  return Object.freeze(rows.map((row) => Object.freeze(row.map((point) => Object.freeze(point)))));
 }
 
 function evalPoly(coeffs, x) {
@@ -58,8 +78,9 @@ function feldmanEval(commits, x) {
 
 /** Trustee j's public verification key s_j·G, derived only from public commitments. */
 export function verificationKey(transcript, j) {
-  return transcript.commitments
-    .map((c) => feldmanEval(c.map(ptFromJson), BigInt(j)))
+  const qualified = transcript.qualified ?? Array.from({ length: transcript.n }, (_, i) => i + 1);
+  return qualified
+    .map((dealer) => feldmanEval(transcript.commitments[dealer - 1].map(ptFromJson), BigInt(j)))
     .reduce((acc, p) => add(acc, p), IDENTITY);
 }
 

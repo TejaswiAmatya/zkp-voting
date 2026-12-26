@@ -65,6 +65,22 @@ export function validateRecords(election, board, tally) {
   election.trustees.commitments.forEach((c, i) => {
     if (c.length !== election.trustees.t) errors.push(`election.trustees.commitments[${i}]: does not match threshold`);
   });
+  const dkg = election.trustees;
+  if (dkg.pedersenCommitments && (dkg.pedersenCommitments.length !== dkg.n ||
+      dkg.pedersenCommitments.some((c) => c.length !== dkg.t))) {
+    errors.push('election.trustees.pedersenCommitments: does not match trustee count and threshold');
+  }
+  if (dkg.qualified || dkg.disqualified) {
+    const qualified = dkg.qualified ?? [];
+    const disqualified = dkg.disqualified ?? [];
+    const ids = [...qualified, ...disqualified].sort((a, b) => a - b);
+    if (ids.length !== dkg.n || ids.some((id, i) => id !== i + 1) || qualified.length < dkg.t) {
+      errors.push('election.trustees: qualified and disqualified IDs must partition the trustees with at least t qualified');
+    }
+  }
+  if (dkg.complaints?.some((c) => c.dealer > dkg.n || c.recipient > dkg.n)) {
+    errors.push('election.trustees.complaints: trustee ID exceeds trustee count');
+  }
   if (election.voters.commitments.length > 2 ** election.voters.depth) errors.push('election.voters.commitments: exceeds tree capacity');
   if (election.verificationKey.nPublic !== 5 + 4 * n) errors.push('election.verificationKey.nPublic: does not match candidate count');
   if (election.verificationKey.IC.length !== election.verificationKey.nPublic + 1) errors.push('election.verificationKey.IC: does not match public input count');

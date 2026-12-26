@@ -25,7 +25,9 @@ export async function verifyElection(election, board, tally, log = () => {}) {
   // 1. Election key comes from the trustees' public DKG transcript.
   const { trustees } = election;
   const pk = ptFromJson(trustees.publicKey);
-  const pkFromCommitments = trustees.commitments.reduce((acc, c) => add(acc, ptFromJson(c[0])), IDENTITY);
+  const qualified = trustees.qualified ?? Array.from({ length: trustees.n }, (_, i) => i + 1);
+  const pkFromCommitments = qualified.reduce((acc, dealer) =>
+    add(acc, ptFromJson(trustees.commitments[dealer - 1][0])), IDENTITY);
   check('Election public key matches trustee commitments', eq(pk, pkFromCommitments) && inSubgroup(pk));
 
   // 2. Voter roll: the root is rebuilt from the published commitments.

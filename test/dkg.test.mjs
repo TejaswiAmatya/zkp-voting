@@ -10,6 +10,7 @@ import {
   mul,
   onCurve,
   pedersenGenerator,
+  ptFromJson,
 } from "../src/crypto.mjs";
 import {
   dealerProofContext,
@@ -17,6 +18,7 @@ import {
   verifyDealerKey,
   verifyPedersenShare,
 } from "../src/dkg.mjs";
+import { runDKG, verificationKey } from "../src/trustees.mjs";
 
 test("Pedersen generator is fixed and in the prime-order subgroup", () => {
   const H = pedersenGenerator();
@@ -65,4 +67,86 @@ test("dealer proof is bound to the ceremony and dealer ID", () => {
     { ...proof, z: (BigInt(proof.z) + 1n).toString() },
     context,
   ));
+});
+
+for (const response of [null, "invalid"]) {
+  test(`dealer 2 is excluded after a bad share and ${response} response`, () => {
+    const { trustees, transcript } = runDKG(5, 3, {
+      transport: {
+        deliverShare: (message) => message.dealer === 2 && message.recipient === 1
+          ? { ...message, s: message.s + 1n, r: message.r + 1n }
+          : message,
+        respond: (_dealer, _recipient, expected) => response === null
+          ? null
+          : { ...expected, s: expected.s + 1n },
+      },
+    });
+
+    assert.ok(transcript.complaints.some((c) => c.dealer === 2 && c.recipient === 1));
+    assert.ok(transcript.disqualified.includes(2));
+    assert.ok(!transcript.qualified.includes(2));
+    assert.ok(trustees.length >= 3);
+    assert.ok(trustees.every((trustee) =>
+      eq(mul(G, trustee.share), verificationKey(transcript, trustee.id))));
+  });
+}
+
+test("a valid response repairs a share changed in transit", () => {
+  const { trustees, transcript } = runDKG(5, 3, {
+    transport: {
+      deliverShare: (message) => message.dealer === 2 && message.recipient === 1
+        ? { ...message, s: message.s + 1n }
+        : message,
+    },
+  });
+
+  assert.deepEqual(transcript.qualified, [1, 2, 3, 4, 5]);
+  assert.deepEqual(transcript.disqualified, []);
+  assert.deepEqual(transcript.complaints, [{ dealer: 2, recipient: 1, resolution: "corrected" }]);
+  assert.ok(trustees.every((trustee) =>
+    eq(mul(G, trustee.share), verificationKey(transcript, trustee.id))));
+  assert.ok(!eq(ptFromJson(transcript.publicKey), IDENTITY));
+});
+
+test("a false complaint is recorded without excluding the dealer", () => {
+  const { transcript } = runDKG(5, 3, {
+    transport: { complain: (dealer, recipient) => dealer === 2 && recipient === 1 },
+  });
+
+  assert.deepEqual(transcript.qualified, [1, 2, 3, 4, 5]);
+  assert.deepEqual(transcript.complaints, [{ dealer: 2, recipient: 1, resolution: "false-complaint" }]);
+});
+
+test("rejects thresholds where 2 * (t - 1) >= n", () => {
+  assert.throws(() => runDKG(4, 3), /threshold/);
+  assert.throws(() => runDKG(5, 4), /threshold/);
+  assert.doesNotThrow(() => runDKG(5, 3));
+});
+
+test("t distinct complaints disqualify before the tth opening", () => {
+  const opened = [];
+  const { transcript } = runDKG(5, 3, {
+    transport: {
+      complain: (dealer, recipient) => dealer === 2 && recipient <= 3,
+      respond: (dealer, recipient, expected) => {
+        opened.push([dealer, recipient]);
+        return expected;
+      },
+    },
+  });
+
+  assert.deepEqual(opened.filter(([dealer]) => dealer === 2), [[2, 1], [2, 2]]);
+  assert.ok(transcript.disqualified.includes(2));
+  assert.equal(transcript.complaints.filter((c) => c.dealer === 2).length, 3);
+});
+
+test("fails when fewer than t qualified trustees survive", () => {
+  assert.throws(() => runDKG(5, 3, {
+    transport: {
+      deliverShare: (message) => message.dealer <= 3 && message.recipient === 1
+        ? { ...message, s: message.s + 1n }
+        : message,
+      respond: (dealer) => dealer <= 3 ? null : undefined,
+    },
+  }), /fewer than t qualified trustees/);
 });
