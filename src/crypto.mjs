@@ -1,7 +1,7 @@
 // Shared cryptographic primitives: BabyJubJub points, Poseidon, scalars,
 // exponential ElGamal and Fiat–Shamir hashing.
-import { buildBabyjub, buildPoseidon } from 'circomlibjs';
-import { createHash, randomBytes } from 'node:crypto';
+import { buildBabyjub, buildPoseidon } from "circomlibjs";
+import { createHash, randomBytes } from "node:crypto";
 
 const babyjub = await buildBabyjub();
 const poseidonFn = await buildPoseidon();
@@ -22,13 +22,65 @@ export const IDENTITY = [0n, 1n];
 export const add = (a, b) => fromF(babyjub.addPoint(toF(a), toF(b)));
 export const neg = ([x, y]) => [(P - x) % P, y];
 export const sub = (a, b) => add(a, neg(b));
-export const mul = (pt, k) => fromF(babyjub.mulPointEscalar(toF(pt), mod(k, L)));
+export const mul = (pt, k) =>
+  fromF(babyjub.mulPointEscalar(toF(pt), mod(k, L)));
 export const eq = (a, b) => a[0] === b[0] && a[1] === b[1];
 export const onCurve = (pt) => babyjub.inCurve(toF(pt));
 /** True if pt is on the curve and in the prime-order subgroup. */
-export const inSubgroup = (pt) => onCurve(pt) && eq(fromF(babyjub.mulPointEscalar(toF(pt), L)), IDENTITY);
+export const inSubgroup = (pt) =>
+  onCurve(pt) && eq(fromF(babyjub.mulPointEscalar(toF(pt), L)), IDENTITY);
 
-export const poseidon = (inputs) => F.toObject(poseidonFn(inputs.map((v) => BigInt(v))));
+let pedersenH;
+
+/**
+ * Fixed second generator for Pedersen commitments.
+ *
+ * Encoding: SHA-256 of the UTF-8 string
+ * "zkf-voting:pedersen-H:v1:<counter>".
+ * Interpret the digest as a compressed BabyJubJub point, with its high bit
+ * used as the sign bit. Try successive counters until a valid point is found.
+ */
+export function pedersenGenerator() {
+  if (pedersenH) return [...pedersenH];
+
+  for (let counter = 0; ; counter++) {
+    const encoded = Uint8Array.from(
+      createHash("sha256")
+        .update(`zkf-voting:pedersen-H:v1:${counter}`)
+        .digest(),
+    );
+
+    // The low 255 bits encode y in little-endian order; the high bit is sign.
+    const yBytes = Uint8Array.from(encoded);
+    yBytes[31] &= 0x7f;
+
+    let y = 0n;
+    for (let i = 31; i >= 0; i--) {
+      y = (y << 8n) + BigInt(yBytes[i]);
+    }
+    if (y >= P) continue;
+
+    // unpackPoint mutates its input, so pass the disposable `encoded` copy.
+    let decoded;
+    try {
+      decoded = babyjub.unpackPoint(encoded);
+    } catch {
+      continue;
+    }
+    if (decoded === null) continue;
+
+    // BabyJubJub has cofactor 8. Move the point into the prime-order subgroup.
+    const H = fromF(babyjub.mulPointEscalar(decoded, 8n));
+    if (eq(H, IDENTITY) || eq(H, G) || eq(H, neg(G))) continue;
+    if (!inSubgroup(H)) continue;
+
+    pedersenH = H;
+    return [...H];
+  }
+}
+
+export const poseidon = (inputs) =>
+  F.toObject(poseidonFn(inputs.map((v) => BigInt(v))));
 
 export function mod(a, m) {
   const r = a % m;
@@ -42,7 +94,7 @@ export function modInv(a, m) {
     [r0, r1] = [r1, r0 - q * r1];
     [s0, s1] = [s1, s0 - q * s1];
   }
-  if (r0 !== 1n) throw new Error('not invertible');
+  if (r0 !== 1n) throw new Error("not invertible");
   return mod(s0, m);
 }
 
@@ -50,19 +102,19 @@ export function modInv(a, m) {
 export function randomScalar(max = L) {
   const bytes = Math.ceil(max.toString(2).length / 8);
   for (;;) {
-    const v = BigInt('0x' + randomBytes(bytes).toString('hex'));
+    const v = BigInt("0x" + randomBytes(bytes).toString("hex"));
     if (v > 0n && v < max) return v;
   }
 }
 
 /** Fiat–Shamir challenge: SHA-256 over a domain tag and values, reduced mod L. */
 export function challenge(tag, ...values) {
-  const h = createHash('sha256').update(tag);
-  for (const v of values.flat(Infinity)) h.update('|' + v.toString());
-  return mod(BigInt('0x' + h.digest('hex')), L);
+  const h = createHash("sha256").update(tag);
+  for (const v of values.flat(Infinity)) h.update("|" + v.toString());
+  return mod(BigInt("0x" + h.digest("hex")), L);
 }
 
-export const sha256 = (s) => createHash('sha256').update(s).digest('hex');
+export const sha256 = (s) => createHash("sha256").update(s).digest("hex");
 
 // ---- Exponential ElGamal: Enc(v; r) = (r·G, v·G + r·PK) ----
 
@@ -83,7 +135,7 @@ export function smallDiscreteLog(M, max) {
     if (eq(acc, M)) return m;
     acc = add(acc, G);
   }
-  throw new Error('discrete log out of range');
+  throw new Error("discrete log out of range");
 }
 
 // ---- JSON helpers: BigInts are stored as decimal strings ----
