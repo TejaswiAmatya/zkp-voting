@@ -6,11 +6,12 @@ Each phase ends in something that can be demonstrated and verified with `npm run
 
 ## Status today (Phase 0: prototype) ✅
 
-- Feldman DKG (5 trustees, threshold 3), exponential ElGamal on BabyJubJub, Chaum–Pedersen decryption proofs.
+- Pedersen DKG (5 trustees, threshold 3) with complaint rounds, proof checks, reconstruction, and disqualification; exponential ElGamal on BabyJubJub with Chaum–Pedersen decryption proofs.
 - Configurable Groth16 ballot circuit `Ballot(treeDepth, candidates.length)`: token membership, nullifier, one-hot vote, correct encryption.
 - Single precinct with booth devices, cast-or-spoil, audit kiosk, tracking codes, shuffled board, homomorphic tally.
-- Universal verifier covering all 10 checks in DESIGN §4.7.
-- Tests: `test/crypto.test.mjs`, `test/election.test.mjs`; demo with a compromised booth.
+- Universal verifier covering the checks in DESIGN §4.7, including the qualified trustee transcript and tally partials.
+- Tests: `test/crypto.test.mjs`, `test/dkg.test.mjs`, `test/election.test.mjs`; demo with a disqualified dealer and a compromised booth.
+- The DKG transport remains in process. Independent trustee processes and authenticated message delivery are future work.
 
 ## Phase 1: Engineering foundation
 
@@ -31,7 +32,7 @@ Goal: remove the "not secure for a real election" caveats.
 
 | # | Task | Done when |
 |---|---|---|
-| 2.1 | Replace Feldman VSS with Pedersen DKG: complaint rounds, proofs of knowledge, disqualification | A cheating trustee is detected and excluded in tests |
+| 2.1 | Replace Feldman VSS with Pedersen DKG: complaint rounds, proofs of knowledge, disqualification | Done: `test/dkg.test.mjs` excludes dealer 2, decrypts with three qualified trustees, and rejects dealer 2's partial; the public transcript verifies |
 | 2.2 | Multi-party Groth16 phase-2 ceremony tooling (or move to PLONK/Halo2 with a universal setup) | Documented ceremony with ≥ 3 independent contributors; transcript verifiable |
 | 2.3 | Distributed token generation, or complete the token secret with randomness generated in the booth | No single party knows all token secrets |
 | 2.4 | Independent cryptographic review of the circuit (under-constrained signals, field overflows) | Review report with all findings closed |

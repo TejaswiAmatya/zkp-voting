@@ -6,12 +6,14 @@ import {
   P,
   add,
   eq,
+  encrypt,
   inSubgroup,
   mul,
   onCurve,
   pedersenGenerator,
   ptFromJson,
   ptToJson,
+  smallDiscreteLog,
 } from "../src/crypto.mjs";
 import {
   dealerProofContext,
@@ -19,7 +21,7 @@ import {
   verifyDealerKey,
   verifyPedersenShare,
 } from "../src/dkg.mjs";
-import { runDKG, verificationKey } from "../src/trustees.mjs";
+import { runDKG, verificationKey, partialDecrypt, verifyPartial, combine } from "../src/trustees.mjs";
 
 test("Pedersen generator is fixed and in the prime-order subgroup", () => {
   const H = pedersenGenerator();
@@ -89,6 +91,17 @@ for (const response of [null, "invalid"]) {
     assert.ok(trustees.length >= 3);
     assert.ok(trustees.every((trustee) =>
       eq(mul(G, trustee.share), verificationKey(transcript, trustee.id))));
+
+    const plaintext = 2;
+    const ciphertext = encrypt(ptFromJson(transcript.publicKey), plaintext, 17n);
+    const selected = trustees.slice(0, transcript.t);
+    assert.equal(new Set(selected.map((trustee) => trustee.id)).size, transcript.t);
+    const partials = selected.map((trustee) => partialDecrypt(trustee, ciphertext.c1));
+    assert.ok(partials.every((partial) => verifyPartial(transcript, ciphertext.c1, partial)));
+    assert.equal(smallDiscreteLog(combine(ciphertext.c2, partials), plaintext), plaintext);
+
+    const excludedPartial = partialDecrypt({ id: 2, share: selected[0].share }, ciphertext.c1);
+    assert.equal(verifyPartial(transcript, ciphertext.c1, excludedPartial), false);
   });
 }
 

@@ -15,7 +15,19 @@ const choices = [0, 1, 0, 2, 0, 1, 0, 2, 1, 0].map((c, i) =>
   candidates.length > 3 && i === 9 ? candidates.length - 1 : c % candidates.length);
 
 step('1. Trustees run distributed key generation (t=3 of n=5)');
-const { trustees, transcript } = runDKG(5, 3);
+// The in-process transport simulates dealer 2 sending a bad share, then failing
+// to answer the recipient's complaint with a valid opening.
+const { trustees, transcript } = runDKG(5, 3, {
+  transport: {
+    deliverShare: (message) => message.dealer === 2 && message.recipient === 1
+      ? { ...message, s: message.s + 1n } : message,
+    respond: (dealer, recipient, expected) => dealer === 2 && recipient === 1
+      ? null : expected,
+  },
+});
+console.log('Complaint outcomes:', transcript.complaints);
+console.log('Disqualified trustees:', transcript.disqualified);
+console.log('Qualified trustees:', transcript.qualified);
 
 step('2. Authority prints 12 sealed ballot tokens; their commitments are published');
 const tokens = printTokens(12);
@@ -99,8 +111,9 @@ console.log(`${found.length}/${codes.length} cast ballots found on the board`);
 const sp = checkTrackingCode(election, spoiledCode, boardJson);
 console.log(`Voter 0's spoiled ballot ${spoiledCode}: ${sp.status}, showed ${candidates[sp.choice]} (they chose ${candidates[choices[0]]})`);
 
-step('7. Tally: trustees 1, 3, 5 decrypt only the aggregate');
-const tally = runTally(election, boardJson, [trustees[0], trustees[2], trustees[4]]);
+const tallyTrustees = trustees.slice(0, transcript.t);
+step(`7. Tally: qualified trustees ${tallyTrustees.map((trustee) => trustee.id).join(', ')} decrypt only the aggregate`);
+const tally = runTally(election, boardJson, tallyTrustees);
 console.log('Results:', tally.results);
 
 mkdirSync('out', { recursive: true });
