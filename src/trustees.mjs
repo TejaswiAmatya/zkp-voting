@@ -1,10 +1,10 @@
 // Threshold ElGamal trustees: Pedersen distributed key generation,
 // partial decryption with Chaum–Pedersen proofs, and Lagrange combination.
 import {
-  G, L, IDENTITY, add, sub, mul, eq, mod, modInv, randomScalar, challenge, pedersenGenerator, ptToJson, ptFromJson,
+  G, L, P, IDENTITY, add, sub, mul, eq, mod, modInv, randomScalar, challenge, pedersenGenerator, ptToJson, ptFromJson, inSubgroup,
 } from './crypto.mjs';
 import { randomBytes } from 'node:crypto';
-import { dealerProofContext, proveDealerKey, resolveExtractionRound, resolveShareRound } from './dkg.mjs';
+import { dealerProofContext, proveDealerKey, verifyDealerKey, verifyPedersenShare, resolveExtractionRound, resolveShareRound } from './dkg.mjs';
 
 /**
  * Runs an in-process Pedersen DKG among n trustees with threshold t.
@@ -105,6 +105,93 @@ export function verificationKey(transcript, j) {
     .reduce((acc, p) => add(acc, p), IDENTITY);
 }
 
+/** Validate the published qualification decisions and extraction evidence. */
+export function verifyDKGTranscript(transcript) {
+  try {
+    const { n, t, qualified, disqualified, commitments, pedersenCommitments,
+      complaints, extractionComplaints, keyProofs, reconstructions, ceremonyId } = transcript;
+    if (!Number.isSafeInteger(n) || !Number.isSafeInteger(t) || t < 1 || t > n ||
+        2 * (t - 1) >= n || qualified.length < t) return false;
+    if ([...qualified, ...disqualified].sort((a, b) => a - b)
+      .some((id, i) => id !== i + 1)) return false;
+    if (commitments.length !== n || pedersenCommitments.length !== n || keyProofs.length !== n) return false;
+    const point = (json) => {
+      const p = ptFromJson(json);
+      if (p.some((v) => v < 0n || v >= P) || !inSubgroup(p)) throw new Error('invalid point');
+      return p;
+    };
+    for (const row of [...commitments, ...pedersenCommitments]) {
+      if (row.length !== t) return false;
+      row.forEach(point);
+    }
+    const excludedByComplaint = new Set();
+    const seenComplaints = new Set();
+    const complaintCounts = Array(n).fill(0);
+    for (const c of complaints) {
+      if (c.dealer > n || c.recipient > n) return false;
+      const pair = `${c.dealer}:${c.recipient}`;
+      if (seenComplaints.has(pair)) return false;
+      seenComplaints.add(pair);
+      complaintCounts[c.dealer - 1]++;
+      const alreadyExcluded = excludedByComplaint.has(c.dealer);
+      if (alreadyExcluded !== (c.resolution === 'disqualified')) return false;
+      if (c.resolution === 'threshold' && complaintCounts[c.dealer - 1] < t) return false;
+      if (c.resolution !== 'threshold' && !alreadyExcluded && complaintCounts[c.dealer - 1] >= t) return false;
+      if (['threshold', 'unresolved', 'invalid-response'].includes(c.resolution)) {
+        excludedByComplaint.add(c.dealer);
+      }
+    }
+    if (disqualified.some((id) => !excludedByComplaint.has(id)) ||
+        qualified.some((id) => excludedByComplaint.has(id))) return false;
+    const reconstructed = new Map();
+    for (const r of reconstructions) {
+      if (!qualified.includes(r.dealer) || reconstructed.has(r.dealer) || r.shares.length !== t) return false;
+      const recipients = r.shares.map((s) => s.recipient);
+      if (new Set(recipients).size !== t || recipients.some((id) => !qualified.includes(id))) return false;
+      const shares = r.shares.map((s) => ({ recipient: s.recipient, s: BigInt(s.s), r: BigInt(s.r) }));
+      if (shares.some((s) => s.s >= L || s.r >= L || !verifyPedersenShare(
+        pedersenCommitments[r.dealer - 1].map(point), s.recipient, s.s, s.r))) return false;
+      const coeffs = Array(t).fill(0n);
+      for (const share of shares) {
+        let basis = [1n];
+        let denominator = 1n;
+        for (const other of shares) {
+          if (other === share) continue;
+          const next = Array(basis.length + 1).fill(0n);
+          basis.forEach((v, k) => {
+            next[k] = mod(next[k] - v * BigInt(other.recipient), L);
+            next[k + 1] = mod(next[k + 1] + v, L);
+          });
+          basis = next;
+          denominator = mod(denominator * BigInt(share.recipient - other.recipient), L);
+        }
+        const scale = mod(share.s * modInv(denominator, L), L);
+        basis.forEach((v, k) => { coeffs[k] = mod(coeffs[k] + v * scale, L); });
+      }
+      if (!coeffs.every((v, k) => eq(mul(G, v), point(commitments[r.dealer - 1][k])))) return false;
+      reconstructed.set(r.dealer, r);
+    }
+    const complaintDealers = new Set(extractionComplaints.map((c) => c.dealer));
+    const extractionPairs = extractionComplaints.map((c) => `${c.dealer}:${c.recipient}`);
+    if (new Set(extractionPairs).size !== extractionPairs.length) return false;
+    if (extractionComplaints.some((c) => c.dealer > n || c.recipient > n ||
+        !qualified.includes(c.dealer) || !qualified.includes(c.recipient)) ||
+        [...complaintDealers].some((id) => !reconstructed.has(id)) ||
+        [...reconstructed.keys()].some((id) => !complaintDealers.has(id))) return false;
+    for (let dealer = 1; dealer <= n; dealer++) {
+      const proof = keyProofs[dealer - 1];
+      if (qualified.includes(dealer) && !reconstructed.has(dealer)) {
+        if (!verifyDealerKey(point(commitments[dealer - 1][0]), proof,
+          dealerProofContext(n, t, ceremonyId, dealer))) return false;
+      } else if (proof !== null) return false;
+    }
+    const key = qualified.reduce((acc, dealer) => add(acc, point(commitments[dealer - 1][0])), IDENTITY);
+    return eq(key, point(transcript.publicKey)) && !eq(key, IDENTITY);
+  } catch {
+    return false;
+  }
+}
+
 /** Partial decryption D = s·A with a proof that log_G(VK) = log_A(D). */
 export function partialDecrypt(trustee, A) {
   const D = mul(A, trustee.share);
@@ -118,6 +205,7 @@ export function partialDecrypt(trustee, A) {
 }
 
 export function verifyPartial(transcript, A, partial) {
+  if (!transcript.qualified?.includes(partial.trustee)) return false;
   const vk = verificationKey(transcript, partial.trustee);
   const D = ptFromJson(partial.D);
   const a1 = ptFromJson(partial.proof.a1);

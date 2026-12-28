@@ -20,17 +20,12 @@ export function createElection({ name, candidates, dkgTranscript, commitments, v
   if (verificationKey.nPublic !== 5 + 4 * candidates.length) throw new Error('verification key does not match candidate count');
   if (!Array.isArray(observers) || observers.length < 2) throw new Error('at least two configured observers required');
   const tree = new PoseidonTree(treeDepth, commitments);
-  // Election v1 has a closed trustee schema. Task 4 will publish and validate
-  // the extraction evidence under election v2; retain the v1 fields here.
-  const { n, t, publicKey, commitments: dealerCommitments,
-    pedersenCommitments, complaints, qualified, disqualified } = dkgTranscript;
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     name,
     electionId: electionIdFor(name).toString(),
     candidates,
-    trustees: { n, t, publicKey, commitments: dealerCommitments,
-      pedersenCommitments, complaints, qualified, disqualified },
+    trustees: { ...dkgTranscript },
     voters: {
       depth: treeDepth,
       commitments: commitments.map(String),
@@ -149,6 +144,8 @@ export function aggregate(entries, nCand) {
 /** Decrypts only the aggregate, using the given (≥ t) trustees. */
 export function runTally(election, boardJson, trustees) {
   if (trustees.length < election.trustees.t) throw new Error('not enough trustees');
+  const qualified = new Set(election.trustees.qualified);
+  if (trustees.some((tr) => !qualified.has(tr.id))) throw new Error('trustee is not qualified');
   const sums = aggregate(boardJson.entries, election.candidates.length);
   const partials = sums.map(({ c1 }) => trustees.map((tr) => partialDecrypt(tr, c1)));
   const counts = sums.map(({ c2 }, i) => smallDiscreteLog(combine(c2, partials[i]), boardJson.entries.length));

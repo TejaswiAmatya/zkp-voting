@@ -1,0 +1,402 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zkf-voting:schemas:election.v2.schema.json",
+  "title": "election.json version 2",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "name",
+    "electionId",
+    "candidates",
+    "trustees",
+    "voters",
+    "verificationKey",
+    "observers"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 2
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "electionId": {
+      "$ref": "#/$defs/decimal"
+    },
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 2,
+      "uniqueItems": true
+    },
+    "trustees": {
+      "type": "object",
+      "required": [
+        "n",
+        "t",
+        "ceremonyId",
+        "qualified",
+        "disqualified",
+        "pedersenCommitments",
+        "commitments",
+        "complaints",
+        "extractionComplaints",
+        "keyProofs",
+        "reconstructions",
+        "publicKey"
+      ],
+      "properties": {
+        "n": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "t": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "publicKey": {
+          "$ref": "#/$defs/point"
+        },
+        "commitments": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/point"
+            },
+            "minItems": 1
+          },
+          "minItems": 1
+        },
+        "pedersenCommitments": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/point"
+            },
+            "minItems": 1
+          },
+          "minItems": 1
+        },
+        "complaints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "dealer",
+              "recipient",
+              "resolution"
+            ],
+            "properties": {
+              "dealer": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "recipient": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "resolution": {
+                "enum": [
+                  "corrected",
+                  "false-complaint",
+                  "unresolved",
+                  "invalid-response",
+                  "threshold",
+                  "disqualified"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "qualified": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "uniqueItems": true
+        },
+        "disqualified": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "uniqueItems": true
+        },
+        "ceremonyId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "extractionComplaints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "dealer",
+              "recipient",
+              "resolution"
+            ],
+            "properties": {
+              "dealer": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "recipient": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "resolution": {
+                "const": "reconstructed"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "keyProofs": {
+          "type": "array",
+          "items": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "R",
+              "z"
+            ],
+            "properties": {
+              "R": {
+                "$ref": "#/$defs/point"
+              },
+              "z": {
+                "$ref": "#/$defs/decimal"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "reconstructions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "dealer",
+              "shares"
+            ],
+            "properties": {
+              "dealer": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "shares": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "recipient",
+                    "s",
+                    "r"
+                  ],
+                  "properties": {
+                    "recipient": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "s": {
+                      "$ref": "#/$defs/decimal"
+                    },
+                    "r": {
+                      "$ref": "#/$defs/decimal"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "voters": {
+      "type": "object",
+      "required": [
+        "depth",
+        "commitments",
+        "root"
+      ],
+      "properties": {
+        "depth": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        },
+        "commitments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/decimal"
+          }
+        },
+        "root": {
+          "$ref": "#/$defs/decimal"
+        }
+      },
+      "additionalProperties": false
+    },
+    "verificationKey": {
+      "type": "object",
+      "required": [
+        "protocol",
+        "curve",
+        "nPublic",
+        "vk_alpha_1",
+        "vk_beta_2",
+        "vk_gamma_2",
+        "vk_delta_2",
+        "vk_alphabeta_12",
+        "IC"
+      ],
+      "properties": {
+        "protocol": {
+          "const": "groth16"
+        },
+        "curve": {
+          "const": "bn128"
+        },
+        "nPublic": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "vk_alpha_1": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/decimal"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "vk_beta_2": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/decimal"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "vk_gamma_2": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/decimal"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "vk_delta_2": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/decimal"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "vk_alphabeta_12": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/decimal"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "IC": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/decimal"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "minItems": 2
+        }
+      },
+      "additionalProperties": false
+    },
+    "observers": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "precinctId",
+          "publicKey"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "precinctId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "publicKey": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "decimal": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "point": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/decimal"
+      },
+      "minItems": 2,
+      "maxItems": 2
+    }
+  }
+}

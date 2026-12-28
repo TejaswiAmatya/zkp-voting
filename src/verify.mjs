@@ -2,7 +2,7 @@
 // board and tally records. It uses public data only.
 import { G, IDENTITY, add, eq, mul, ptFromJson, onCurve, inSubgroup } from './crypto.mjs';
 import { PoseidonTree, boardRoot } from './merkle.mjs';
-import { verifyPartial, combine } from './trustees.mjs';
+import { verifyPartial, verifyDKGTranscript, combine } from './trustees.mjs';
 import { aggregate, ballotHash, boardDigest, verifyBallotProof } from './election.mjs';
 import { openingMatches } from './voter.mjs';
 import { validateRecords } from './schema.mjs';
@@ -24,8 +24,9 @@ export async function verifyElection(election, board, tally, log = () => {}) {
 
   // 1. Election key comes from the trustees' public DKG transcript.
   const { trustees } = election;
+  check('Trustee DKG transcript verifies', verifyDKGTranscript(trustees));
   const pk = ptFromJson(trustees.publicKey);
-  const qualified = trustees.qualified ?? Array.from({ length: trustees.n }, (_, i) => i + 1);
+  const qualified = trustees.qualified;
   const pkFromCommitments = qualified.reduce((acc, dealer) =>
     add(acc, ptFromJson(trustees.commitments[dealer - 1][0])), IDENTITY);
   check('Election public key matches trustee commitments', eq(pk, pkFromCommitments) && inSubgroup(pk));

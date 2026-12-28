@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { generateKeyPairSync } from "node:crypto";
 import { attestAccounting } from "../src/accounting.mjs";
-import { runDKG, partialDecrypt } from "../src/trustees.mjs";
+import { runDKG, partialDecrypt, verifyPartial } from "../src/trustees.mjs";
+import { IDENTITY, add, ptFromJson, ptToJson } from "../src/crypto.mjs";
 import {
   createElection,
   BulletinBoard,
@@ -86,6 +87,7 @@ const boardJson = board.close();
 const tally = runTally(election, boardJson, [trustees[0], trustees[2]]);
 
 test("honest booth election tallies correctly and verifies", async () => {
+  assert.equal(election.schemaVersion, 2);
   assert.equal(boardJson.schemaVersion, 2);
   assert.equal(boardJson.paperAccounting[0].deposited, 4);
   assert.deepEqual(
@@ -93,6 +95,41 @@ test("honest booth election tallies correctly and verifies", async () => {
     candidates.map((_, i) => choices.filter((choice) => choice === i).length),
   );
   assert.deepEqual(await failed(election, boardJson, tally), []);
+});
+
+test("published DKG qualification and key tampering fail verification", async () => {
+  const changedKey = clone(election);
+  changedKey.trustees.publicKey = [...changedKey.trustees.commitments[0][0]];
+  await expectFailedCheck('Trustee DKG transcript verifies', changedKey, boardJson, tally);
+
+  const changedQualified = clone(election);
+  changedQualified.trustees.qualified = [1, 2];
+  changedQualified.trustees.disqualified = [3];
+  await expectFailedCheck('Trustee DKG transcript verifies', changedQualified, boardJson, tally);
+
+  const forged = clone(election);
+  forged.trustees.commitments[0][0] = [...forged.trustees.commitments[1][0]];
+  forged.trustees.publicKey = ptToJson(forged.trustees.qualified.reduce((sum, id) =>
+    add(sum, ptFromJson(forged.trustees.commitments[id - 1][0])), IDENTITY));
+  await expectFailedCheck('Trustee DKG transcript verifies', forged, boardJson, tally);
+});
+
+test("excluded trustee cannot tally or publish a decryption partial", async () => {
+  const excluded = runDKG(5, 3, {
+    transport: { respond: (dealer, recipient, expected) =>
+      dealer === 2 && recipient === 1 ? null : expected,
+      deliverShare: (message) => message.dealer === 2 && message.recipient === 1
+        ? { ...message, s: 0n } : message },
+  });
+  assert.ok(excluded.transcript.disqualified.includes(2));
+  const e = clone(election);
+  e.trustees = excluded.transcript;
+  assert.throws(() => runTally(e, boardJson, [excluded.trustees[0], { id: 2, share: 1n }, excluded.trustees[1]]), /qualified|excluded/i);
+
+  const t = clone(tally);
+  t.partials[0][0].trustee = 2;
+  assert.equal(verifyPartial(excluded.transcript, [0n, 1n], t.partials[0][0]), false);
+  await expectFailedCheck('Trustee decryption proofs verify (threshold met)', e, boardJson, t);
 });
 
 test("board schema rejects missing and malformed paper accounting", () => {

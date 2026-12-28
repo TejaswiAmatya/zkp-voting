@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 
 const schemas = Object.fromEntries(['election', 'board', 'tally'].map((name) => [
   name,
-  JSON.parse(readFileSync(new URL(`../schemas/${name}.v${name === 'board' ? 2 : 1}.schema.json`, import.meta.url), 'utf8')),
+  JSON.parse(readFileSync(new URL(`../schemas/${name}.v${name === 'tally' ? 1 : 2}.schema.json`, import.meta.url), 'utf8')),
 ]));
 
 function validate(schema, value, root, path, errors) {
@@ -14,10 +14,12 @@ function validate(schema, value, root, path, errors) {
   }
   const fail = (message) => errors.push(`${path}: ${message}`);
   if (schema.type) {
-    const matches = schema.type === 'integer' ? Number.isSafeInteger(value)
-      : schema.type === 'array' ? Array.isArray(value)
-      : schema.type === 'object' ? value !== null && typeof value === 'object' && !Array.isArray(value)
-      : typeof value === schema.type;
+    const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+    const matches = types.some((type) => type === 'null' ? value === null
+      : type === 'integer' ? Number.isSafeInteger(value)
+      : type === 'array' ? Array.isArray(value)
+      : type === 'object' ? value !== null && typeof value === 'object' && !Array.isArray(value)
+      : typeof value === type);
     if (!matches) {
       fail(`expected ${schema.type}`);
       return;
@@ -69,6 +71,13 @@ export function validateRecords(election, board, tally) {
   if (dkg.pedersenCommitments && (dkg.pedersenCommitments.length !== dkg.n ||
       dkg.pedersenCommitments.some((c) => c.length !== dkg.t))) {
     errors.push('election.trustees.pedersenCommitments: does not match trustee count and threshold');
+  }
+  if (dkg.keyProofs.length !== dkg.n) errors.push('election.trustees.keyProofs: does not match trustee count');
+  if (dkg.reconstructions.some((r) => r.dealer > dkg.n || r.shares.some((s) => s.recipient > dkg.n))) {
+    errors.push('election.trustees.reconstructions: trustee ID exceeds trustee count');
+  }
+  if (dkg.extractionComplaints.some((c) => c.dealer > dkg.n || c.recipient > dkg.n)) {
+    errors.push('election.trustees.extractionComplaints: trustee ID exceeds trustee count');
   }
   if (dkg.qualified || dkg.disqualified) {
     const qualified = dkg.qualified ?? [];
