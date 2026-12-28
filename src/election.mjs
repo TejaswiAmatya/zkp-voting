@@ -20,12 +20,17 @@ export function createElection({ name, candidates, dkgTranscript, commitments, v
   if (verificationKey.nPublic !== 5 + 4 * candidates.length) throw new Error('verification key does not match candidate count');
   if (!Array.isArray(observers) || observers.length < 2) throw new Error('at least two configured observers required');
   const tree = new PoseidonTree(treeDepth, commitments);
+  // Election v1 has a closed trustee schema. Task 4 will publish and validate
+  // the extraction evidence under election v2; retain the v1 fields here.
+  const { n, t, publicKey, commitments: dealerCommitments,
+    pedersenCommitments, complaints, qualified, disqualified } = dkgTranscript;
   return {
     schemaVersion: 1,
     name,
     electionId: electionIdFor(name).toString(),
     candidates,
-    trustees: dkgTranscript,
+    trustees: { n, t, publicKey, commitments: dealerCommitments,
+      pedersenCommitments, complaints, qualified, disqualified },
     voters: {
       depth: treeDepth,
       commitments: commitments.map(String),

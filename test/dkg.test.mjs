@@ -11,6 +11,7 @@ import {
   onCurve,
   pedersenGenerator,
   ptFromJson,
+  ptToJson,
 } from "../src/crypto.mjs";
 import {
   dealerProofContext,
@@ -173,4 +174,106 @@ test("fails when fewer than t qualified trustees survive", () => {
       respond: (dealer) => dealer <= 3 ? null : undefined,
     },
   }), /fewer than t qualified trustees/);
+});
+
+test("a dealer's conflicting unblinded constant is reconstructed before it enters the public key", () => {
+  const ceremonyId = "conflicting-constant";
+  const honestConstants = new Map();
+  const forgedConstant = mul(G, 42n);
+  const { trustees, transcript } = runDKG(5, 3, {
+    ceremonyId,
+    transport: {
+      publishExtraction: (message) => {
+        honestConstants.set(message.dealer, ptFromJson(message.commitments[0]));
+        if (message.dealer !== 2) return message;
+        return {
+          ...message,
+          commitments: [ptToJson(forgedConstant), ...message.commitments.slice(1)],
+          proof: proveDealerKey(42n, forgedConstant,
+            dealerProofContext(5, 3, ceremonyId, 2)),
+        };
+      },
+    },
+  });
+
+  assert.equal(honestConstants.size, 5, "each dealer must broadcast its extraction commitments");
+  assert.deepEqual(transcript.qualified, [1, 2, 3, 4, 5]);
+  assert.ok(transcript.extractionComplaints.some((c) => c.dealer === 2));
+  assert.ok(transcript.reconstructions.some((r) => r.dealer === 2));
+  const honestKey = [...honestConstants.values()].reduce((sum, point) => add(sum, point), IDENTITY);
+  assert.ok(!eq(honestConstants.get(2), forgedConstant));
+  assert.ok(eq(ptFromJson(transcript.publicKey), honestKey));
+  assert.ok(eq(ptFromJson(transcript.commitments[1][0]), honestConstants.get(2)));
+  assert.equal(transcript.keyProofs[1], null);
+  assert.ok([1, 3, 4, 5].every((dealer) => verifyDealerKey(
+    ptFromJson(transcript.commitments[dealer - 1][0]),
+    transcript.keyProofs[dealer - 1],
+    dealerProofContext(5, 3, ceremonyId, dealer),
+  )));
+  assert.ok(trustees.every(({ id, share }) =>
+    eq(mul(G, share), verificationKey(transcript, id))));
+});
+
+test("a dealer's bad Schnorr proof cannot enter the public key", () => {
+  assert.throws(() => runDKG(5, 3, {
+    ceremonyId: "bad-proof",
+    transport: {
+      publishExtraction: (message) => message.dealer === 2
+        ? { ...message, proof: { R: ptToJson(G), z: "0" } }
+        : message,
+    },
+  }), /proof|Schnorr|extraction/i);
+});
+
+test("a valid extraction complaint reconstructs from enough Pedersen-verified shares", () => {
+  let originalCoefficient;
+  const opened = [];
+  const { trustees, transcript } = runDKG(5, 3, {
+    ceremonyId: "valid-extraction-complaint",
+    transport: {
+      publishExtraction: (message) => {
+        if (message.dealer !== 2) return message;
+        originalCoefficient = ptFromJson(message.commitments[1]);
+        return {
+          ...message,
+          commitments: [message.commitments[0],
+            ptToJson(add(originalCoefficient, G)), ...message.commitments.slice(2)],
+        };
+      },
+      openExtractionShare: (dealer, recipient, expected) => {
+        if (dealer !== 2) return expected;
+        opened.push(recipient);
+        if (recipient === 1) return { ...expected, s: expected.s + 1n };
+        if (recipient === 3) return { ...expected, recipient: 2 };
+        return expected;
+      },
+    },
+  });
+
+  assert.deepEqual(opened, [1, 2, 3, 4, 5]);
+  assert.ok(transcript.extractionComplaints.some((c) => c.dealer === 2));
+  const reconstruction = transcript.reconstructions.find((r) => r.dealer === 2);
+  assert.deepEqual(reconstruction.shares.map((share) => share.recipient), [2, 4, 5]);
+  const pedersenCommitments = transcript.pedersenCommitments[1].map(ptFromJson);
+  assert.ok(reconstruction.shares.every(({ recipient, s, r }) =>
+    verifyPedersenShare(pedersenCommitments, recipient, BigInt(s), BigInt(r))));
+  assert.deepEqual(transcript.qualified, [1, 2, 3, 4, 5]);
+  assert.ok(eq(ptFromJson(transcript.commitments[1][1]), originalCoefficient));
+  assert.ok(trustees.every(({ id, share }) =>
+    eq(mul(G, share), verificationKey(transcript, id))));
+});
+
+test("extraction aborts when fewer than t valid Pedersen shares can be opened", () => {
+  assert.throws(() => runDKG(5, 3, {
+    ceremonyId: "too-few-extraction-shares",
+    transport: {
+      publishExtraction: (message) => message.dealer === 2
+        ? { ...message, commitments: [message.commitments[0],
+          ptToJson(add(ptFromJson(message.commitments[1]), G)),
+          ...message.commitments.slice(2)] }
+        : message,
+      openExtractionShare: (dealer, recipient, expected) =>
+        dealer === 2 && recipient > 2 ? null : expected,
+    },
+  }), /fewer than t valid|insufficient.*shares|reconstruction/i);
 });

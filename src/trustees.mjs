@@ -3,21 +3,25 @@
 import {
   G, L, IDENTITY, add, sub, mul, eq, mod, modInv, randomScalar, challenge, pedersenGenerator, ptToJson, ptFromJson,
 } from './crypto.mjs';
-import { resolveShareRound } from './dkg.mjs';
+import { randomBytes } from 'node:crypto';
+import { dealerProofContext, proveDealerKey, resolveExtractionRound, resolveShareRound } from './dkg.mjs';
 
 /**
  * Runs an in-process Pedersen DKG among n trustees with threshold t.
- * @param {{ transport?: import('./dkg.mjs').DKGTransport }} [options]
+ * @param {{ ceremonyId?: string, transport?: import('./dkg.mjs').DKGTransport }} [options]
  * Returns the private trustee objects and the public transcript.
  */
 export function runDKG(n, t, options = {}) {
   if (!Number.isSafeInteger(n) || !Number.isSafeInteger(t) ||
       t < 1 || t > n || 2 * (t - 1) >= n) throw new Error('bad threshold');
+  const ceremonyId = options.ceremonyId ?? randomBytes(16).toString('hex');
+  if (typeof ceremonyId !== 'string' || ceremonyId.length === 0) {
+    throw new Error('invalid ceremony ID');
+  }
   // Each dealer commits to secret and blinding polynomials before delivery.
   const polys = Array.from({ length: n }, () => Array.from({ length: t }, () => randomScalar()));
   const blinds = Array.from({ length: n }, () => Array.from({ length: t }, () => randomScalar()));
   const H = pedersenGenerator();
-  const commitments = freezeCommitments(polys.map((coeffs) => coeffs.map((a) => mul(G, a))));
   const pedersenCommitments = freezeCommitments(polys.map((coeffs, i) =>
     coeffs.map((a, k) => add(mul(G, a), mul(H, blinds[i][k])))));
   const shares = polys.map((coeffs, i) => Array.from({ length: n }, (_, j) =>
@@ -28,9 +32,22 @@ export function runDKG(n, t, options = {}) {
       r: evalPoly(blinds[i], BigInt(j + 1)),
     })));
   const { delivered, complaints, qualified, disqualified } = resolveShareRound(
-    n, t, pedersenCommitments, commitments, shares, options.transport,
+    n, t, pedersenCommitments, shares, options.transport,
   );
   if (qualified.length < t) throw new Error('fewer than t qualified trustees');
+
+  const honestCommitments = freezeCommitments(polys.map((coeffs) =>
+    coeffs.map((a) => mul(G, a))));
+  const honestMessages = polys.map((coeffs, i) => ({
+    dealer: i + 1,
+    commitments: honestCommitments[i].map(ptToJson),
+    proof: proveDealerKey(coeffs[0], honestCommitments[i][0],
+      dealerProofContext(n, t, ceremonyId, i + 1)),
+  }));
+  const { accepted, keyProofs, extractionComplaints, reconstructions } =
+    resolveExtractionRound(n, t, ceremonyId, pedersenCommitments, delivered,
+      qualified, honestMessages, options.transport);
+  const commitments = honestCommitments.map((row, i) => accepted[i] ?? row);
 
   const trustees = qualified.map((j) => {
     let share = 0n;
@@ -46,10 +63,14 @@ export function runDKG(n, t, options = {}) {
     transcript: {
       n,
       t,
+      ceremonyId,
       publicKey: ptToJson(publicKey),
       commitments: commitments.map((c) => c.map(ptToJson)),
       pedersenCommitments: pedersenCommitments.map((c) => c.map(ptToJson)),
       complaints,
+      extractionComplaints,
+      reconstructions,
+      keyProofs,
       qualified,
       disqualified,
     },

@@ -8,6 +8,7 @@ import {
   eq,
   inSubgroup,
   mod,
+  modInv,
   randomScalar,
   challenge,
   pedersenGenerator,
@@ -65,11 +66,13 @@ export function verifyPedersenShare(commitments, recipientId, s, r) {
  *   deliverShare?: (message: DKGShareMessage) => DKGShareMessage,
  *   complain?: (dealer: number, recipient: number, received: DKGShareMessage) => boolean,
  *   respond?: (dealer: number, recipient: number, expected: DKGShareMessage) => DKGShareMessage | null,
+ *   publishExtraction?: (message: { dealer: number, commitments: string[][], proof: object }) => object,
+ *   openExtractionShare?: (dealer: number, recipient: number, expected: DKGShareMessage) => DKGShareMessage | null,
  * }} DKGTransport
  */
 
 /** Resolve complaints against commitments fixed before any shares are delivered. */
-export function resolveShareRound(n, t, pedersenCommitments, feldmanCommitments, shares, transport = {}) {
+export function resolveShareRound(n, t, pedersenCommitments, shares, transport = {}) {
   const delivered = Array.from({ length: n }, () => Array(n));
   const complaints = [];
   const pending = Array.from({ length: n }, () => []);
@@ -77,8 +80,7 @@ export function resolveShareRound(n, t, pedersenCommitments, feldmanCommitments,
   const valid = (dealer, recipient, message) =>
     message !== null && typeof message === "object" &&
     message.dealer === dealer && message.recipient === recipient &&
-    verifyPedersenShare(pedersenCommitments[dealer - 1], recipient, message.s, message.r) &&
-    eq(mul(G, message.s), evalCommitments(feldmanCommitments[dealer - 1], recipient));
+    verifyPedersenShare(pedersenCommitments[dealer - 1], recipient, message.s, message.r);
 
   // Complete private delivery before complaint collection or any opening.
   for (let dealer = 1; dealer <= n; dealer++) {
@@ -151,6 +153,134 @@ function evalCommitments(commitments, recipient) {
     power = mod(power * BigInt(recipient), L);
   }
   return result;
+}
+
+function publishedPoint(value) {
+  if (!Array.isArray(value) || value.length !== 2 ||
+      !value.every((v) => typeof v === "string" && decimal.test(v))) return null;
+  const point = ptFromJson(value);
+  return validPoint(point) ? point : null;
+}
+
+function multiplyPolynomials(a, b) {
+  const product = Array(a.length + b.length - 1).fill(0n);
+  for (let i = 0; i < a.length; i++) {
+    for (let j = 0; j < b.length; j++) {
+      product[i + j] = mod(product[i + j] + a[i] * b[j], L);
+    }
+  }
+  return product;
+}
+
+/** Interpolate the degree-(t-1) secret polynomial from t distinct verified openings. */
+function interpolateCoefficients(openings) {
+  const coefficients = Array(openings.length).fill(0n);
+  for (const opening of openings) {
+    let basis = [1n];
+    let denominator = 1n;
+    const x = BigInt(opening.recipient);
+    for (const other of openings) {
+      if (other.recipient === opening.recipient) continue;
+      const y = BigInt(other.recipient);
+      basis = multiplyPolynomials(basis, [mod(-y, L), 1n]);
+      denominator = mod(denominator * (x - y), L);
+    }
+    const scale = mod(opening.s * modInv(denominator, L), L);
+    for (let k = 0; k < basis.length; k++) {
+      coefficients[k] = mod(coefficients[k] + scale * basis[k], L);
+    }
+  }
+  return coefficients;
+}
+
+/** Check extraction broadcasts against delivered shares; reconstruct disputed dealers. */
+export function resolveExtractionRound(n, t, ceremonyId, pedersenCommitments,
+  delivered, qualified, honestMessages, transport = {}) {
+  const announced = new Map();
+  const keyProofs = Array(n).fill(null);
+  const extractionComplaints = [];
+  const reconstructions = [];
+
+  // Finish the broadcast phase before checking any recipient's share.
+  for (const dealer of qualified) {
+    const honest = honestMessages[dealer - 1];
+    const outgoing = {
+      dealer,
+      commitments: honest.commitments.map((point) => [...point]),
+      proof: { R: [...honest.proof.R], z: honest.proof.z },
+    };
+    const message = transport.publishExtraction?.(outgoing) ??
+      (transport.publishExtraction ? null : outgoing);
+    if (message === null || typeof message !== "object" ||
+        message.dealer !== dealer || !Array.isArray(message.commitments) ||
+        message.commitments.length !== t) {
+      throw new Error(`invalid extraction broadcast from dealer ${dealer}`);
+    }
+    const points = message.commitments.map(publishedPoint);
+    if (points.some((point) => point === null)) {
+      throw new Error(`invalid extraction commitments from dealer ${dealer}`);
+    }
+    const context = dealerProofContext(n, t, ceremonyId, dealer);
+    if (!verifyDealerKey(points[0], message.proof, context)) {
+      throw new Error(`invalid extraction proof from dealer ${dealer}`);
+    }
+    announced.set(dealer, points);
+    keyProofs[dealer - 1] = {
+      R: [...message.proof.R],
+      z: message.proof.z,
+    };
+  }
+
+  const accepted = Array(n).fill(null);
+  for (const dealer of qualified) {
+    const points = announced.get(dealer);
+    const complaints = [];
+    for (const recipient of qualified) {
+      const share = delivered[dealer - 1][recipient - 1];
+      if (!eq(mul(G, share.s), evalCommitments(points, recipient))) {
+        complaints.push(recipient);
+        extractionComplaints.push({ dealer, recipient, resolution: "reconstructed" });
+      }
+    }
+    if (complaints.length === 0) {
+      accepted[dealer - 1] = points;
+      continue;
+    }
+
+    const openings = [];
+    for (const recipient of qualified) {
+      const expected = delivered[dealer - 1][recipient - 1];
+      const opening = transport.openExtractionShare?.(dealer, recipient, { ...expected }) ??
+        (transport.openExtractionShare ? null : { ...expected });
+      if (opening === null || typeof opening !== "object" ||
+          opening.dealer !== dealer || opening.recipient !== recipient ||
+          !verifyPedersenShare(pedersenCommitments[dealer - 1], recipient,
+            opening.s, opening.r)) continue;
+      openings.push(opening);
+      if (openings.length === t) break;
+    }
+    if (openings.length < t) {
+      throw new Error(`fewer than t valid extraction shares for dealer ${dealer}`);
+    }
+    const coefficients = interpolateCoefficients(openings);
+    const reconstructed = coefficients.map((value) => mul(G, value));
+    // A disputed broadcast is replaced only if the reconstructed polynomial
+    // explains every delivered share from a qualified recipient.
+    for (const recipient of qualified) {
+      const share = delivered[dealer - 1][recipient - 1];
+      if (!eq(mul(G, share.s), evalCommitments(reconstructed, recipient))) {
+        throw new Error(`inconsistent extraction reconstruction for dealer ${dealer}`);
+      }
+    }
+    accepted[dealer - 1] = reconstructed;
+    keyProofs[dealer - 1] = null;
+    reconstructions.push({
+      dealer,
+      shares: openings.map(({ recipient, s, r }) =>
+        ({ recipient, s: s.toString(), r: r.toString() })),
+    });
+  }
+  return { accepted, keyProofs, extractionComplaints, reconstructions };
 }
 
 /** Schnorr proof that the dealer knows the scalar behind publicPoint. */
