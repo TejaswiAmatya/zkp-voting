@@ -21,7 +21,7 @@ import {
   verifyDealerKey,
   verifyPedersenShare,
 } from "../src/dkg.mjs";
-import { runDKG, verificationKey, partialDecrypt, verifyPartial, combine } from "../src/trustees.mjs";
+import { runDKG, verifyDKGTranscript, verificationKey, partialDecrypt, verifyPartial, combine } from "../src/trustees.mjs";
 
 test("Pedersen generator is fixed and in the prime-order subgroup", () => {
   const H = pedersenGenerator();
@@ -88,6 +88,10 @@ for (const response of [null, "invalid"]) {
     assert.ok(transcript.complaints.some((c) => c.dealer === 2 && c.recipient === 1));
     assert.ok(transcript.disqualified.includes(2));
     assert.ok(!transcript.qualified.includes(2));
+    assert.ok(verifyDKGTranscript(transcript));
+    const expectedKey = transcript.qualified.reduce((sum, dealer) =>
+      add(sum, ptFromJson(transcript.commitments[dealer - 1][0])), IDENTITY);
+    assert.ok(eq(ptFromJson(transcript.publicKey), expectedKey));
     assert.ok(trustees.length >= 3);
     assert.ok(trustees.every((trustee) =>
       eq(mul(G, trustee.share), verificationKey(transcript, trustee.id))));
@@ -129,6 +133,20 @@ test("a false complaint is recorded without excluding the dealer", () => {
 
   assert.deepEqual(transcript.qualified, [1, 2, 3, 4, 5]);
   assert.deepEqual(transcript.complaints, [{ dealer: 2, recipient: 1, resolution: "false-complaint" }]);
+});
+
+test("public transcript rejects malformed complaint decisions", () => {
+  const { transcript } = runDKG(3, 2, {
+    transport: { complain: (dealer, recipient) => dealer === 2 && recipient === 1 },
+  });
+  assert.ok(verifyDKGTranscript(transcript));
+  for (const change of [
+    { dealer: 0 }, { recipient: 0 }, { resolution: "ignored" },
+  ]) {
+    const altered = structuredClone(transcript);
+    Object.assign(altered.complaints[0], change);
+    assert.equal(verifyDKGTranscript(altered), false);
+  }
 });
 
 test("all shares are delivered before complaints and responses", () => {
@@ -228,14 +246,27 @@ test("a dealer's conflicting unblinded constant is reconstructed before it enter
 });
 
 test("a dealer's bad Schnorr proof cannot enter the public key", () => {
-  assert.throws(() => runDKG(5, 3, {
+  const { trustees, transcript } = runDKG(5, 3, {
     ceremonyId: "bad-proof",
     transport: {
       publishExtraction: (message) => message.dealer === 2
         ? { ...message, proof: { R: ptToJson(G), z: "0" } }
         : message,
     },
-  }), /proof|Schnorr|extraction/i);
+  });
+  assert.deepEqual(transcript.disqualified, [2]);
+  assert.deepEqual(transcript.qualified, [1, 3, 4, 5]);
+  assert.deepEqual(trustees.map(({ id }) => id), [1, 3, 4, 5]);
+  assert.equal(transcript.keyProofs[1], null);
+  assert.equal(transcript.extractionDisqualifications[0].dealer, 2);
+  assert.ok(verifyDKGTranscript(transcript));
+  const tampered = structuredClone(transcript);
+  tampered.extractionDisqualifications[0].proof = proveDealerKey(
+    42n, mul(G, 42n), dealerProofContext(5, 3, "bad-proof", 2));
+  tampered.extractionDisqualifications[0].commitments[0] = ptToJson(mul(G, 42n));
+  assert.equal(verifyDKGTranscript(tampered), false);
+  const partial = partialDecrypt({ id: 2, share: trustees[0].share }, G);
+  assert.equal(verifyPartial(transcript, G, partial), false);
 });
 
 test("a valid extraction complaint reconstructs from enough Pedersen-verified shares", () => {

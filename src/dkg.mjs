@@ -200,6 +200,7 @@ export function resolveExtractionRound(n, t, ceremonyId, pedersenCommitments,
   const keyProofs = Array(n).fill(null);
   const extractionComplaints = [];
   const reconstructions = [];
+  const extractionDisqualifications = [];
 
   // Finish the broadcast phase before checking any recipient's share.
   for (const dealer of qualified) {
@@ -222,7 +223,19 @@ export function resolveExtractionRound(n, t, ceremonyId, pedersenCommitments,
     }
     const context = dealerProofContext(n, t, ceremonyId, dealer);
     if (!verifyDealerKey(points[0], message.proof, context)) {
-      throw new Error(`invalid extraction proof from dealer ${dealer}`);
+      // Keep the rejected broadcast so a verifier can check the reason for
+      // exclusion. A malformed or missing broadcast has no usable evidence.
+      if (!message.proof || typeof message.proof !== "object" ||
+          !Array.isArray(message.proof.R) || message.proof.R.length !== 2 ||
+          !message.proof.R.every((v) => typeof v === "string" && decimal.test(v)) ||
+          typeof message.proof.z !== "string" || !decimal.test(message.proof.z)) {
+        throw new Error(`malformed extraction proof from dealer ${dealer}`);
+      }
+      extractionDisqualifications.push({
+        dealer, commitments: message.commitments.map((point) => [...point]),
+        proof: { R: [...message.proof.R], z: message.proof.z },
+      });
+      continue;
     }
     announced.set(dealer, points);
     keyProofs[dealer - 1] = {
@@ -232,10 +245,13 @@ export function resolveExtractionRound(n, t, ceremonyId, pedersenCommitments,
   }
 
   const accepted = Array(n).fill(null);
-  for (const dealer of qualified) {
+  const rejected = new Set(extractionDisqualifications.map(({ dealer }) => dealer));
+  const surviving = qualified.filter((dealer) => !rejected.has(dealer));
+  if (surviving.length < t) throw new Error("fewer than t qualified trustees");
+  for (const dealer of surviving) {
     const points = announced.get(dealer);
     const complaints = [];
-    for (const recipient of qualified) {
+    for (const recipient of surviving) {
       const share = delivered[dealer - 1][recipient - 1];
       if (!eq(mul(G, share.s), evalCommitments(points, recipient))) {
         complaints.push(recipient);
@@ -248,7 +264,7 @@ export function resolveExtractionRound(n, t, ceremonyId, pedersenCommitments,
     }
 
     const openings = [];
-    for (const recipient of qualified) {
+    for (const recipient of surviving) {
       const expected = delivered[dealer - 1][recipient - 1];
       const opening = transport.openExtractionShare?.(dealer, recipient, { ...expected }) ??
         (transport.openExtractionShare ? null : { ...expected });
@@ -266,7 +282,7 @@ export function resolveExtractionRound(n, t, ceremonyId, pedersenCommitments,
     const reconstructed = coefficients.map((value) => mul(G, value));
     // A disputed broadcast is replaced only if the reconstructed polynomial
     // explains every delivered share from a qualified recipient.
-    for (const recipient of qualified) {
+    for (const recipient of surviving) {
       const share = delivered[dealer - 1][recipient - 1];
       if (!eq(mul(G, share.s), evalCommitments(reconstructed, recipient))) {
         throw new Error(`inconsistent extraction reconstruction for dealer ${dealer}`);
@@ -280,7 +296,8 @@ export function resolveExtractionRound(n, t, ceremonyId, pedersenCommitments,
         ({ recipient, s: s.toString(), r: r.toString() })),
     });
   }
-  return { accepted, keyProofs, extractionComplaints, reconstructions };
+  return { accepted, keyProofs, extractionComplaints, reconstructions,
+    extractionDisqualifications };
 }
 
 /** Schnorr proof that the dealer knows the scalar behind publicPoint. */

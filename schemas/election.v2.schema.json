@@ -45,6 +45,7 @@
         "commitments",
         "complaints",
         "extractionComplaints",
+        "extractionDisqualifications",
         "keyProofs",
         "reconstructions",
         "publicKey"
@@ -155,6 +156,31 @@
               },
               "resolution": {
                 "const": "reconstructed"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "extractionDisqualifications": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["dealer", "commitments", "proof"],
+            "properties": {
+              "dealer": { "type": "integer", "minimum": 1 },
+              "commitments": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/point" },
+                "minItems": 1
+              },
+              "proof": {
+                "type": "object",
+                "required": ["R", "z"],
+                "properties": {
+                  "R": { "$ref": "#/$defs/point" },
+                  "z": { "$ref": "#/$defs/decimal" }
+                },
+                "additionalProperties": false
               }
             },
             "additionalProperties": false

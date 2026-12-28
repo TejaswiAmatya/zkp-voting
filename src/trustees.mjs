@@ -31,10 +31,11 @@ export function runDKG(n, t, options = {}) {
       s: evalPoly(coeffs, BigInt(j + 1)),
       r: evalPoly(blinds[i], BigInt(j + 1)),
     })));
-  const { delivered, complaints, qualified, disqualified } = resolveShareRound(
+  const shareRound = resolveShareRound(
     n, t, pedersenCommitments, shares, options.transport,
   );
-  if (qualified.length < t) throw new Error('fewer than t qualified trustees');
+  const { delivered, complaints } = shareRound;
+  if (shareRound.qualified.length < t) throw new Error('fewer than t qualified trustees');
 
   const honestCommitments = freezeCommitments(polys.map((coeffs) =>
     coeffs.map((a) => mul(G, a))));
@@ -44,9 +45,13 @@ export function runDKG(n, t, options = {}) {
     proof: proveDealerKey(coeffs[0], honestCommitments[i][0],
       dealerProofContext(n, t, ceremonyId, i + 1)),
   }));
-  const { accepted, keyProofs, extractionComplaints, reconstructions } =
+  const { accepted, keyProofs, extractionComplaints, reconstructions,
+    extractionDisqualifications } =
     resolveExtractionRound(n, t, ceremonyId, pedersenCommitments, delivered,
-      qualified, honestMessages, options.transport);
+      shareRound.qualified, honestMessages, options.transport);
+  const extractionExcluded = new Set(extractionDisqualifications.map(({ dealer }) => dealer));
+  const qualified = shareRound.qualified.filter((id) => !extractionExcluded.has(id));
+  const disqualified = [...shareRound.disqualified, ...extractionExcluded].sort((a, b) => a - b);
   const commitments = honestCommitments.map((row, i) => accepted[i] ?? row);
 
   const trustees = qualified.map((j) => {
@@ -69,6 +74,7 @@ export function runDKG(n, t, options = {}) {
       pedersenCommitments: pedersenCommitments.map((c) => c.map(ptToJson)),
       complaints,
       extractionComplaints,
+      extractionDisqualifications,
       reconstructions,
       keyProofs,
       qualified,
@@ -109,7 +115,8 @@ export function verificationKey(transcript, j) {
 export function verifyDKGTranscript(transcript) {
   try {
     const { n, t, qualified, disqualified, commitments, pedersenCommitments,
-      complaints, extractionComplaints, keyProofs, reconstructions, ceremonyId } = transcript;
+      complaints, extractionComplaints, extractionDisqualifications,
+      keyProofs, reconstructions, ceremonyId } = transcript;
     if (!Number.isSafeInteger(n) || !Number.isSafeInteger(t) || t < 1 || t > n ||
         2 * (t - 1) >= n || qualified.length < t) return false;
     if ([...qualified, ...disqualified].sort((a, b) => a - b)
@@ -128,21 +135,36 @@ export function verifyDKGTranscript(transcript) {
     const seenComplaints = new Set();
     const complaintCounts = Array(n).fill(0);
     for (const c of complaints) {
-      if (c.dealer > n || c.recipient > n) return false;
+      if (!Number.isSafeInteger(c.dealer) || c.dealer < 1 || c.dealer > n ||
+          !Number.isSafeInteger(c.recipient) || c.recipient < 1 || c.recipient > n ||
+          !['corrected', 'false-complaint', 'unresolved', 'invalid-response',
+            'threshold', 'disqualified'].includes(c.resolution)) return false;
       const pair = `${c.dealer}:${c.recipient}`;
       if (seenComplaints.has(pair)) return false;
       seenComplaints.add(pair);
       complaintCounts[c.dealer - 1]++;
       const alreadyExcluded = excludedByComplaint.has(c.dealer);
       if (alreadyExcluded !== (c.resolution === 'disqualified')) return false;
-      if (c.resolution === 'threshold' && complaintCounts[c.dealer - 1] < t) return false;
+      if (c.resolution === 'threshold' && complaintCounts[c.dealer - 1] !== t) return false;
       if (c.resolution !== 'threshold' && !alreadyExcluded && complaintCounts[c.dealer - 1] >= t) return false;
       if (['threshold', 'unresolved', 'invalid-response'].includes(c.resolution)) {
         excludedByComplaint.add(c.dealer);
       }
     }
-    if (disqualified.some((id) => !excludedByComplaint.has(id)) ||
-        qualified.some((id) => excludedByComplaint.has(id))) return false;
+    const extractionExcluded = new Set();
+    for (const item of extractionDisqualifications) {
+      const { dealer, commitments: rejectedCommitments, proof } = item;
+      if (!Number.isSafeInteger(dealer) || dealer < 1 || dealer > n ||
+          excludedByComplaint.has(dealer) || extractionExcluded.has(dealer) ||
+          !Array.isArray(rejectedCommitments) || rejectedCommitments.length !== t) return false;
+      const points = rejectedCommitments.map(point);
+      if (verifyDealerKey(points[0], proof,
+        dealerProofContext(n, t, ceremonyId, dealer))) return false;
+      extractionExcluded.add(dealer);
+    }
+    const allExcluded = new Set([...excludedByComplaint, ...extractionExcluded]);
+    if (disqualified.some((id) => !allExcluded.has(id)) ||
+        qualified.some((id) => allExcluded.has(id))) return false;
     const reconstructed = new Map();
     for (const r of reconstructions) {
       if (!qualified.includes(r.dealer) || reconstructed.has(r.dealer) || r.shares.length !== t) return false;
@@ -174,7 +196,9 @@ export function verifyDKGTranscript(transcript) {
     const complaintDealers = new Set(extractionComplaints.map((c) => c.dealer));
     const extractionPairs = extractionComplaints.map((c) => `${c.dealer}:${c.recipient}`);
     if (new Set(extractionPairs).size !== extractionPairs.length) return false;
-    if (extractionComplaints.some((c) => c.dealer > n || c.recipient > n ||
+    if (extractionComplaints.some((c) => !Number.isSafeInteger(c.dealer) ||
+        !Number.isSafeInteger(c.recipient) || c.dealer < 1 || c.recipient < 1 ||
+        c.dealer > n || c.recipient > n || c.resolution !== 'reconstructed' ||
         !qualified.includes(c.dealer) || !qualified.includes(c.recipient)) ||
         [...complaintDealers].some((id) => !reconstructed.has(id)) ||
         [...reconstructed.keys()].some((id) => !complaintDealers.has(id))) return false;
