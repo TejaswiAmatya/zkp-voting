@@ -1,5 +1,7 @@
 // End-to-end booth election demo. Writes the public records to out/ and verifies them.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
+import { attestAccounting } from '../src/accounting.mjs';
 import { runDKG } from '../src/trustees.mjs';
 import { createElection, BulletinBoard, runTally } from '../src/election.mjs';
 import { prepareBallot, createIdentity, checkTrackingCode } from '../src/voter.mjs';
@@ -7,18 +9,35 @@ import { Precinct, printTokens, auditKiosk } from '../src/booth.mjs';
 import { verifyElection } from '../src/verify.mjs';
 
 const step = (s) => console.log(`\n=== ${s} ===`);
-const candidates = ['Alice', 'Bob', 'Carol'];
-const choices = [0, 1, 0, 2, 0, 1, 0, 2, 1, 0]; // expected: Alice 5, Bob 3, Carol 2
+const config = JSON.parse(readFileSync(process.env.ELECTION_CONFIG ?? new URL('../config/election.json', import.meta.url)));
+const { candidates, treeDepth } = config;
+const choices = [0, 1, 0, 2, 0, 1, 0, 2, 1, 0].map((c, i) =>
+  candidates.length > 3 && i === 9 ? candidates.length - 1 : c % candidates.length);
 
 step('1. Trustees run distributed key generation (t=3 of n=5)');
-const { trustees, transcript } = runDKG(5, 3);
+// The in-process transport simulates dealer 2 sending a bad share, then failing
+// to answer the recipient's complaint with a valid opening.
+const { trustees, transcript } = runDKG(5, 3, {
+  transport: {
+    deliverShare: (message) => message.dealer === 2 && message.recipient === 1
+      ? { ...message, s: message.s + 1n } : message,
+    respond: (dealer, recipient, expected) => dealer === 2 && recipient === 1
+      ? null : expected,
+  },
+});
+console.log('Complaint outcomes:', transcript.complaints);
+console.log('Disqualified trustees:', transcript.disqualified);
+console.log('Qualified trustees:', transcript.qualified);
 
 step('2. Authority prints 12 sealed ballot tokens; their commitments are published');
 const tokens = printTokens(12);
+const observerKeys = ['observer-a', 'observer-b'].map((id) => ({ id, ...generateKeyPairSync('ed25519') }));
 const election = createElection({
   name: 'booth-demo-2026',
   candidates,
+  treeDepth,
   dkgTranscript: transcript,
+  observers: observerKeys.map(({ id, publicKey }) => ({ id, precinctId: 'P-01', publicKey: publicKey.export({ type: 'spki', format: 'pem' }) })),
   commitments: tokens.map((t) => t.commitment),
   verificationKey: JSON.parse(readFileSync(new URL('../build/verification_key.json', import.meta.url))),
 });
@@ -62,24 +81,27 @@ try {
   // Insider replays an issued token, forges an outsider token, and tries an overvote.
   const insider = precinct.booth();
   const used = tokens.find((t) => !precinct.stack.includes(t));
-  await insider.mark(used, 2);
+  await insider.mark(used, 2 % candidates.length);
   try {
     insider.cast();
   } catch (e) {
     console.log(`Insider replays a voter's token: ${e.message} ✓`);
   }
   const outsider = createIdentity();
-  const fake = createElection({ ...election, dkgTranscript: transcript, commitments: [...election.voters.commitments, outsider.commitment] });
-  precinct.castBox.push((await prepareBallot(fake, outsider, 2)).ballot);
+  const fake = createElection({ ...election, treeDepth, dkgTranscript: transcript, commitments: [...election.voters.commitments, outsider.commitment] });
+  precinct.castBox.push((await prepareBallot(fake, outsider, 2 % candidates.length)).ballot);
   try {
-    await prepareBallot(election, precinct.stack[0], 0, { vote: [1, 1, 0] });
+    await prepareBallot(election, precinct.stack[0], 0, { vote: candidates.map((_, i) => i < 2 ? 1 : 0) });
   } catch {
-    console.log('Overvote [1,1,0]: no valid proof can be produced ✓');
+    console.log('Overvote: no valid proof can be produced ✓');
   }
 }
 
 step('5. Polls close: ballots shuffled and posted');
 for (const r of await precinct.closePolls(board)) console.log(`Rejected ${r.code}: ${r.reason} ✓`);
+// Simulated independent input from a paper custodian, not the booth's cast box.
+const paperRecord = { precinctId: 'P-01', deposited: choices.length, checkIns: choices.length, evidence: 'simulated' };
+board.recordPaperAccounting({ ...paperRecord, attestations: observerKeys.map(({ id, privateKey }) => attestAccounting(election.electionId, paperRecord, id, privateKey)) });
 const boardJson = board.close();
 console.log(`${boardJson.entries.length} ballots, ${boardJson.spoiled.length} spoiled, digest ${boardJson.digest.slice(0, 16)}…`);
 
@@ -89,8 +111,9 @@ console.log(`${found.length}/${codes.length} cast ballots found on the board`);
 const sp = checkTrackingCode(election, spoiledCode, boardJson);
 console.log(`Voter 0's spoiled ballot ${spoiledCode}: ${sp.status}, showed ${candidates[sp.choice]} (they chose ${candidates[choices[0]]})`);
 
-step('7. Tally: trustees 1, 3, 5 decrypt only the aggregate');
-const tally = runTally(election, boardJson, [trustees[0], trustees[2], trustees[4]]);
+const tallyTrustees = trustees.slice(0, transcript.t);
+step(`7. Tally: qualified trustees ${tallyTrustees.map((trustee) => trustee.id).join(', ')} decrypt only the aggregate`);
+const tally = runTally(election, boardJson, tallyTrustees);
 console.log('Results:', tally.results);
 
 mkdirSync('out', { recursive: true });

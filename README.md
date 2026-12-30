@@ -8,11 +8,14 @@ A prototype of a verifiable, private **booth voting** system built on zero-knowl
 
 See [DESIGN.md](DESIGN.md) for the full protocol, threat model and path to production, and [docs/WORKPLAN.md](docs/WORKPLAN.md) for the phased plan to get there.
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) to help improve the project. The code is
+available under the [ISC license](LICENSE).
+
 ## How it works
 
 | Step | What happens | Code |
 |---|---|---|
-| Key generation | 5 trustees run a Feldman DKG; any 3 can decrypt | [src/trustees.mjs](src/trustees.mjs) |
+| Key generation | 5 trustees run a Pedersen DKG with complaints and exclusion; any 3 qualified trustees can decrypt | [src/trustees.mjs](src/trustees.mjs) |
 | Tokens | Authority prints anonymous sealed tokens; commitments form a public Merkle tree | [src/booth.mjs](src/booth.mjs), [src/merkle.mjs](src/merkle.mjs) |
 | Check-in | Poll book marks the voter; a random token is handed out | `Precinct.checkIn` |
 | Booth | Vote encrypted with exponential ElGamal and proven with Groth16; tracking code printed; voter casts or spoils | [circuits/ballot.circom](circuits/ballot.circom), `BoothDevice` |
@@ -25,6 +28,8 @@ See [DESIGN.md](DESIGN.md) for the full protocol, threat model and path to produ
 ## Run it
 
 Requires Node 20+. The setup step runs a local, single-party trusted setup for development (about 3–4 minutes).
+
+Set `candidates` and `treeDepth` in `config/election.json` before setup. The tree holds up to `2 ** treeDepth` voter tokens. Run `npm run setup` again after changing either value; the circuit and keys depend on them. To use another config file, set `ELECTION_CONFIG` for setup, demo, and tests.
 
 ```bash
 npm install
@@ -46,13 +51,17 @@ npm run verify
 npm test
 ```
 
-`npm run demo` runs one precinct with 10 voters and two booths, one of which is compromised. It shows the audit kiosk catching the bad booth, and the system refusing a double check-in, a replayed token, a forged token and an overvote. Then it posts the board, has voters check their codes, tallies, and verifies. Public records go to `out/`.
+`npm run demo` first simulates dealer 2 sending a bad DKG share and failing the complaint response. The dealer is disqualified; three qualified trustees tally. The demo then runs one precinct with 10 voters and two booths, one of which is compromised. It shows the audit kiosk catching the bad booth, and the system refusing a double check-in, a replayed token, a forged token and an overvote. Then it posts the board, has voters check their codes, tallies, and verifies. Public records go to `out/`.
+
+The election and board records use schema version 2; the tally uses version 1. The election record includes the DKG complaint outcomes, qualified trustees, commitments, key proofs, rejected extraction proofs, and reconstruction evidence. Public verification checks the transcript and accepts tally partials only from qualified trustees. Every electronic cast has a precinct ID. The verifier compares each precinct's electronic cast count with its deposited paper count, and separately checks the check-in bound. Two distinct, election-configured observers must sign each precinct's accounting record. The demo generates temporary observer keys and signs **simulated** paper counts; its signatures demonstrate the protocol, not physical independence. Regenerate older records with `npm run demo` before verifying them.
+
+See [paper custody and audit procedures](docs/PAPER_CAST_AND_RECONCILIATION.md) for the operational steps needed before this reconciliation has evidentiary value.
 
 ## Limits of the prototype
 
-- Circuit is fixed at 3 candidates and 1,024 tokens (`Ballot(10, 3)`).
+- Circuit parameters are chosen at setup time; changing the candidate count or tree depth requires a new Groth16 setup.
 - Groth16 setup is local and single-party: **not secure for a real election**.
-- One authority generates all tokens; reconciliation (ballots ≤ check-ins) bounds, but doesn't prevent, insider stuffing.
-- No paper trail or risk-limiting audit yet.
+- One authority generates all tokens. Simulated paper counts detect a count mismatch, but cannot establish that physical ballots exist or that their choices match the electronic tally.
+- No physical paper trail or risk-limiting audit yet.
 - Auditors verify each ballot proof individually rather than one recursive proof.
-- Everything runs in one process.
+- Trustees and the complaint transport run in one process. The demo simulates messages and responses; it does not provide independent trustee processes, authenticated channels, or an operational key ceremony.

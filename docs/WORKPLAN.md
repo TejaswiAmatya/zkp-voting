@@ -6,11 +6,12 @@ Each phase ends in something that can be demonstrated and verified with `npm run
 
 ## Status today (Phase 0: prototype) ✅
 
-- Feldman DKG (5 trustees, threshold 3), exponential ElGamal on BabyJubJub, Chaum–Pedersen decryption proofs.
-- Groth16 ballot circuit `Ballot(10, 3)`: token membership, nullifier, one-hot vote, correct encryption.
+- Pedersen DKG (5 trustees, threshold 3) with complaint rounds, proof checks, reconstruction, and disqualification; exponential ElGamal on BabyJubJub with Chaum–Pedersen decryption proofs.
+- Configurable Groth16 ballot circuit `Ballot(treeDepth, candidates.length)`: token membership, nullifier, one-hot vote, correct encryption.
 - Single precinct with booth devices, cast-or-spoil, audit kiosk, tracking codes, shuffled board, homomorphic tally.
-- Universal verifier covering all 10 checks in DESIGN §4.7.
-- Tests: `test/crypto.test.mjs`, `test/election.test.mjs`; demo with a compromised booth.
+- Universal verifier covering the checks in DESIGN §4.7, including the qualified trustee transcript and tally partials.
+- Tests: `test/crypto.test.mjs`, `test/dkg.test.mjs`, `test/election.test.mjs`; demo with a disqualified dealer and a compromised booth.
+- The DKG transport remains in process. Independent trustee processes and authenticated message delivery are future work.
 
 ## Phase 1: Engineering foundation
 
@@ -20,10 +21,10 @@ Goal: a codebase others can work on safely.
 |---|---|---|
 | 1.1 | CI on GitHub Actions: install, cached trusted setup, `npm test`, `npm run demo && npm run verify` | Every PR runs green |
 | 1.2 | Cache or publish dev setup artifacts (`build/`) so CI doesn't rerun the 3–4 min setup | CI under 5 minutes |
-| 1.3 | Parameterize the circuit (candidates, tree depth) from election config instead of fixed `Ballot(10, 3)` | Demo runs with 2, 3 and 8 candidates |
-| 1.4 | Versioned JSON schemas for `election.json`, `board.json`, `tally.json` | Verifier rejects malformed records with clear errors |
+| 1.3 | Parameterize the circuit (candidates, tree depth) from election config instead of fixed `Ballot(10, 3)` | Done: demo runs with 2, 3 and 8 candidates |
+| 1.4 | Versioned JSON schemas for `election.json`, `board.json`, `tally.json` | Done: verifier rejects malformed records with field paths |
 | 1.5 | Negative test suite: tampered board, bad decryption share, overvote, forged token, extra ballots | Each attack has a test that fails verification |
-| 1.6 | Add a license and contribution guide | Files in repo |
+| 1.6 | Add a license and contribution guide | Done: `LICENSE` and `CONTRIBUTING.md` |
 
 ## Phase 2: Cryptographic hardening
 
@@ -31,7 +32,7 @@ Goal: remove the "not secure for a real election" caveats.
 
 | # | Task | Done when |
 |---|---|---|
-| 2.1 | Replace Feldman VSS with Pedersen DKG: complaint rounds, proofs of knowledge, disqualification | A cheating trustee is detected and excluded in tests |
+| 2.1 | Replace Feldman VSS with Pedersen DKG: complaint rounds, proofs of knowledge, disqualification | Done: `test/dkg.test.mjs` excludes dealer 2, decrypts with three qualified trustees, and rejects dealer 2's partial; the public transcript verifies |
 | 2.2 | Multi-party Groth16 phase-2 ceremony tooling (or move to PLONK/Halo2 with a universal setup) | Documented ceremony with ≥ 3 independent contributors; transcript verifiable |
 | 2.3 | Distributed token generation, or complete the token secret with randomness generated in the booth | No single party knows all token secrets |
 | 2.4 | Independent cryptographic review of the circuit (under-constrained signals, field overflows) | Review report with all findings closed |
